@@ -1,0 +1,215 @@
+# documentation: https://docs.solidtime.io/self-hosting/guides/docker
+# slogan: The modern Open-Source Time Tracker
+# category: productivity
+# tags: time-tracking,timetracker,timesheets,freelancer,agency
+# logo: svgs/solidtime.svg
+# port: 8000
+
+services:
+  solidtime-init:
+    image: solidtime/solidtime:latest
+    restart: "no"
+    user: "0:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - solidtime-storage:/var/www/html/storage
+    environment:
+      - APP_ENV=${APP_ENV:-production}
+      - APP_DEBUG=${APP_DEBUG:-false}
+      - APP_KEY=base64:${SERVICE_REALBASE64_32_SOLIDTIME}
+      - DB_CONNECTION=pgsql
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_DATABASE=${POSTGRES_DB:-solidtime}
+      - DB_USERNAME=${SERVICE_USER_POSTGRES}
+      - DB_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@example.com}
+      - SERVICE_PASSWORD_ADMIN=${SERVICE_PASSWORD_ADMIN}
+      - SERVICE_USER_SOLIDTIMEUSER=${ADMIN_EMAIL}
+      - SERVICE_PASSWORD_SOLIDTIMEUSER=${SERVICE_PASSWORD_ADMIN}
+    healthcheck:
+      disable: true
+    command:
+      - sh
+      - -ceu
+      - |-
+          chown -R 1000:1000 /var/www/html/storage
+          php artisan migrate --isolated --force
+
+          if [ ! -f /var/www/html/storage/oauth-private.key ] || [ ! -f /var/www/html/storage/oauth-public.key ]; then
+            php artisan passport:keys
+          fi
+
+          php -r 'require "vendor/autoload.php"; $$app = require "bootstrap/app.php"; $$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); try { app(Laravel\Passport\ClientRepository::class)->personalAccessClient("users"); } catch (Throwable) { exit(1); }' || php artisan passport:client --personal --name="solidtime" --provider=users --no-interaction
+          php -r 'require "vendor/autoload.php"; $$app = require "bootstrap/app.php"; $$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); $$clients = Laravel\Passport\Passport::client()->newQuery()->where("revoked", false)->get(); foreach ($$clients as $$client) { if ($$client->hasGrantType("authorization_code") && in_array("solidtime://oauth/callback", $$client->redirect_uris ?? [], true)) { exit(0); } } exit(1);' || php artisan passport:client --name="Desktop App" --redirect_uri="solidtime://oauth/callback" --public --no-interaction
+
+          php -r '$$email = getenv("SERVICE_USER_SOLIDTIMEUSER") ?: ""; $$password = getenv("SERVICE_PASSWORD_SOLIDTIMEUSER") ?: ""; if ($$email === "" || $$password === "") { fwrite(STDERR, "Missing SERVICE_USER_SOLIDTIMEUSER or SERVICE_PASSWORD_SOLIDTIMEUSER\n"); exit(1); } require "vendor/autoload.php"; $$app = require "bootstrap/app.php"; $$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); $$user = App\Models\User::query()->where("email", $$email)->where("is_placeholder", "=", false)->first(); if ($$user !== null) { if (! $$user->hasVerifiedEmail()) { $$user->markEmailAsVerified(); } exit(0); } app(App\Service\UserService::class)->createUser("Admin", $$email, $$password, "UTC", App\Enums\Weekday::Monday, null, verifyEmail: true);'
+
+          chown -R 1000:1000 /var/www/html/storage
+
+  solidtime:
+    image: solidtime/solidtime:latest
+    user: "1000:1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      solidtime-init:
+        condition: service_completed_successfully
+      gotenberg:
+        condition: service_healthy
+    volumes:
+      - solidtime-storage:/var/www/html/storage
+    environment:
+      - SERVICE_URL_SOLIDTIME_8000
+      - CONTAINER_MODE=http
+      - APP_NAME=${APP_NAME:-solidtime}
+      - VITE_APP_NAME=${VITE_APP_NAME:-solidtime}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_DEBUG=${APP_DEBUG:-false}
+      - APP_URL=${SERVICE_URL_SOLIDTIME}
+      - APP_FORCE_HTTPS=${APP_FORCE_HTTPS:-true}
+      - APP_ENABLE_REGISTRATION=${APP_ENABLE_REGISTRATION:-false}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-0.0.0.0/0,2000:0:0:0:0:0:0:0/3}
+      - APP_KEY=base64:${SERVICE_REALBASE64_32_SOLIDTIME}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@example.com}
+      - SERVICE_PASSWORD_ADMIN=${SERVICE_PASSWORD_ADMIN}
+      - SUPER_ADMINS=${ADMIN_EMAIL}
+      - LOG_CHANNEL=${LOG_CHANNEL:-stderr_daily}
+      - LOG_LEVEL=${LOG_LEVEL:-debug}
+      - DB_CONNECTION=pgsql
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_DATABASE=${POSTGRES_DB:-solidtime}
+      - DB_USERNAME=${SERVICE_USER_POSTGRES}
+      - DB_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+      - QUEUE_CONNECTION=${QUEUE_CONNECTION:-database}
+      - SESSION_DRIVER=${SESSION_DRIVER:-database}
+      - SESSION_LIFETIME=${SESSION_LIFETIME:-120}
+      - CACHE_DRIVER=${CACHE_DRIVER:-file}
+      - FILESYSTEM_DISK=${FILESYSTEM_DISK:-local}
+      - PUBLIC_FILESYSTEM_DISK=${PUBLIC_FILESYSTEM_DISK:-public}
+      - GOTENBERG_URL=${GOTENBERG_URL:-http://gotenberg:3000}
+      - MAIL_MAILER=${MAIL_MAILER:-log}
+      - MAIL_HOST=${MAIL_HOST}
+      - MAIL_PORT=${MAIL_PORT}
+      - MAIL_ENCRYPTION=${MAIL_ENCRYPTION}
+      - MAIL_FROM_ADDRESS=${MAIL_FROM_ADDRESS:-no-reply@example.com}
+      - MAIL_FROM_NAME=${MAIL_FROM_NAME:-solidtime}
+      - MAIL_USERNAME=${MAIL_USERNAME}
+      - MAIL_PASSWORD=${MAIL_PASSWORD}
+      - MAIL_REPLY_TO_ADDRESS=${MAIL_REPLY_TO_ADDRESS}
+      - MAIL_REPLY_TO_NAME=${MAIL_REPLY_TO_NAME}
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8000/health-check/up"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  solidtime-scheduler:
+    image: solidtime/solidtime:latest
+    user: "1000:1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      solidtime-init:
+        condition: service_completed_successfully
+    volumes:
+      - solidtime-storage:/var/www/html/storage
+    environment:
+      - CONTAINER_MODE=scheduler
+      - APP_NAME=${APP_NAME:-solidtime}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_DEBUG=${APP_DEBUG:-false}
+      - APP_URL=${SERVICE_URL_SOLIDTIME}
+      - APP_FORCE_HTTPS=${APP_FORCE_HTTPS:-true}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-0.0.0.0/0,2000:0:0:0:0:0:0:0/3}
+      - APP_KEY=base64:${SERVICE_REALBASE64_32_SOLIDTIME}
+      - DB_CONNECTION=pgsql
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_DATABASE=${POSTGRES_DB:-solidtime}
+      - DB_USERNAME=${SERVICE_USER_POSTGRES}
+      - DB_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+      - QUEUE_CONNECTION=${QUEUE_CONNECTION:-database}
+      - SESSION_DRIVER=${SESSION_DRIVER:-database}
+      - CACHE_DRIVER=${CACHE_DRIVER:-file}
+      - FILESYSTEM_DISK=${FILESYSTEM_DISK:-local}
+      - PUBLIC_FILESYSTEM_DISK=${PUBLIC_FILESYSTEM_DISK:-public}
+      - GOTENBERG_URL=${GOTENBERG_URL:-http://gotenberg:3000}
+      - LOG_CHANNEL=${LOG_CHANNEL:-stderr_daily}
+      - LOG_LEVEL=${LOG_LEVEL:-debug}
+    healthcheck:
+      test: ["CMD", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  solidtime-worker:
+    image: solidtime/solidtime:latest
+    user: "1000:1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      solidtime-init:
+        condition: service_completed_successfully
+    volumes:
+      - solidtime-storage:/var/www/html/storage
+    environment:
+      - CONTAINER_MODE=worker
+      - WORKER_COMMAND=php /var/www/html/artisan queue:work
+      - APP_NAME=${APP_NAME:-solidtime}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_DEBUG=${APP_DEBUG:-false}
+      - APP_URL=${SERVICE_URL_SOLIDTIME}
+      - APP_FORCE_HTTPS=${APP_FORCE_HTTPS:-true}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-0.0.0.0/0,2000:0:0:0:0:0:0:0/3}
+      - APP_KEY=base64:${SERVICE_REALBASE64_32_SOLIDTIME}
+      - DB_CONNECTION=pgsql
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_DATABASE=${POSTGRES_DB:-solidtime}
+      - DB_USERNAME=${SERVICE_USER_POSTGRES}
+      - DB_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+      - QUEUE_CONNECTION=${QUEUE_CONNECTION:-database}
+      - SESSION_DRIVER=${SESSION_DRIVER:-database}
+      - CACHE_DRIVER=${CACHE_DRIVER:-file}
+      - FILESYSTEM_DISK=${FILESYSTEM_DISK:-local}
+      - PUBLIC_FILESYSTEM_DISK=${PUBLIC_FILESYSTEM_DISK:-public}
+      - GOTENBERG_URL=${GOTENBERG_URL:-http://gotenberg:3000}
+      - LOG_CHANNEL=${LOG_CHANNEL:-stderr_daily}
+      - LOG_LEVEL=${LOG_LEVEL:-debug}
+    healthcheck:
+      test: ["CMD", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  postgres:
+    image: postgres:15
+    volumes:
+      - solidtime-postgres-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-solidtime}
+      - POSTGRES_USER=${SERVICE_USER_POSTGRES}
+      - POSTGRES_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--fail", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+volumes:
+  solidtime-postgres-data:
+  solidtime-storage:
