@@ -1,0 +1,19 @@
+templates/compose/marimohub.yaml
+  s_ca2647c550d611::t_cb921c71b26af4 390-391
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "38fec0ded18dcc8742a0ccbc9b9ac4b81d2b53b5",
+  "prompts": {},
+  "sessions": {
+    "s_ca2647c550d611": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a03887-5f3b-71d3-9ff3-91e2f372869b",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Péter Ferenc Gyarmati <dev.petergy@gmail.com>"
+    }
+  }
+}
